@@ -348,6 +348,8 @@ function sfx(n){
 
 /* ============================== THREE 기본 ============================== */
 const CELL=3, WALL_H=3.4, GW=46, GH=46;
+// 탑뷰 + 조이스틱 이동 + 자동 공격 모드 (모바일 기본). ?fps 로 기존 1인칭 복귀
+const TOPDOWN=!/[?&]fps/.test(location.search);
 const renderer=new THREE.WebGLRenderer({antialias:true});
 renderer.setSize(innerWidth,innerHeight);
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
@@ -355,13 +357,15 @@ renderer.setClearColor(0x030308);
 if('useLegacyLights' in renderer) renderer.useLegacyLights=true;
 document.body.appendChild(renderer.domElement);
 const scene=new THREE.Scene();
-scene.fog=new THREE.FogExp2(0x030308,0.072);
-const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.08,80);
+scene.fog=new THREE.FogExp2(0x030308,TOPDOWN?0.022:0.072);
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.08,TOPDOWN?120:80);
 scene.add(camera);
 let worldG=new THREE.Group(); scene.add(worldG);
 scene.add(new THREE.AmbientLight(0x2e2e3a));
 const playerLight=new THREE.PointLight(0xffa050,1.5,17,1.6);
-playerLight.position.set(0,0.25,0.2); camera.add(playerLight);
+// 탑뷰에서는 카메라가 멀리 떨어져 있으므로 빛을 플레이어 위치(월드)에 둔다
+if(TOPDOWN){playerLight.position.set(0,3,0);scene.add(playerLight);}
+else{playerLight.position.set(0,0.25,0.2);camera.add(playerLight);}
 const viewW=new THREE.Group(); camera.add(viewW);
 addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
 
@@ -498,7 +502,7 @@ function itemColor(it){
 }
 
 /* ============================== 플레이어 ============================== */
-let player=null, kills=0, floorNum=1, dungeon=null;
+let player=null, kills=0, floorNum=1, dungeon=null, autoTarget=null;
 let yaw=0,pitch=0,walkT=0,stepAcc=0,shakeT=0,shakeA=0,bobY=0;
 let state='menu'; // menu|play|inv|paused|dead|fade
 function freshPlayer(){
@@ -629,8 +633,10 @@ function buildWorld(d){
   // 바닥/천장
   const fl=new THREE.Mesh(new THREE.PlaneGeometry(GW*CELL,GH*CELL),new THREE.MeshLambertMaterial({map:floorTex}));
   fl.rotation.x=-Math.PI/2;fl.position.set(GW*CELL/2,0,GH*CELL/2);worldG.add(fl);
-  const ce=new THREE.Mesh(new THREE.PlaneGeometry(GW*CELL,GH*CELL),new THREE.MeshLambertMaterial({map:ceilTex,color:0x888890}));
-  ce.rotation.x=Math.PI/2;ce.position.set(GW*CELL/2,WALL_H,GH*CELL/2);worldG.add(ce);
+  if(!TOPDOWN){
+    const ce=new THREE.Mesh(new THREE.PlaneGeometry(GW*CELL,GH*CELL),new THREE.MeshLambertMaterial({map:ceilTex,color:0x888890}));
+    ce.rotation.x=Math.PI/2;ce.position.set(GW*CELL/2,WALL_H,GH*CELL/2);worldG.add(ce);
+  }
   // 벽 (인스턴스)
   const cells=[];
   for(let cz=0;cz<GH;cz++)for(let cx=0;cx<GW;cx++){
@@ -902,6 +908,26 @@ function makeHpBar(scale){
   grp.visible=false;
   return {grp:grp,fg:fg};
 }
+/* ---------- 탑뷰 플레이어 캐릭터 ---------- */
+let playerVis=null,playerWalk=0;
+function buildPlayerModel(){
+  if(playerVis)scene.remove(playerVis.g);
+  playerVis=makeHumanoid({kind:'human',color:0x3f6fa6,eye:0x77ccff,weapon:true});
+  scene.add(playerVis.g);
+}
+function updatePlayerModel(dt,movin,spd){
+  if(!playerVis)return;
+  const g=playerVis.g;
+  g.position.set(player.x,player.y,player.z);
+  g.rotation.y=Math.atan2(-Math.sin(yaw),-Math.cos(yaw)); // 모델 정면(+z)을 향하는 방향으로
+  if(movin)playerWalk+=dt*spd*1.7; else playerWalk*=0.86;
+  const sw=Math.sin(playerWalk)*0.5;
+  if(playerVis.legR)playerVis.legR.rotation.x=sw;
+  if(playerVis.legL)playerVis.legL.rotation.x=-sw;
+  if(playerVis.armL)playerVis.armL.rotation.x=sw*0.4;
+  // 공격 시 오른팔 휘두름
+  if(playerVis.armR)playerVis.armR.rotation.x=atk.active?-1.2+Math.sin(atk.t/atk.dur*Math.PI)*1.4:-sw*0.4;
+}
 function spawnEnemyAt(typeKey,x,z,opts){
   opts=opts||{};
   const t=ETYPES[typeKey],n=floorNum;
@@ -1037,9 +1063,7 @@ function meleeHit(mult,arcOver,rangeMult){
   mult=mult||1;rangeMult=rangeMult||1;
   const w=curW(),wd=WKIND[w.kind];
   const range=wd.range*rangeMult,arc=arcOver||wd.arc;
-  const f=new THREE.Vector3();camera.getWorldDirection(f);
-  const fx=f.x,fz=f.z,fl=Math.hypot(fx,fz)||1;
-  const nfx=fx/fl,nfz=fz/fl;
+  const nfx=-Math.sin(yaw),nfz=-Math.cos(yaw); // 플레이어 정면
   let hitAny=false;
   for(const e of enemies){
     if(e.deadT!==undefined)continue;
@@ -1088,7 +1112,7 @@ function throwTorch(){
   if(state!=='play'||!player.torchHeld)return;
   player.torches--;
   if(player.torches<=0){player.torches=0;player.torchHeld=false;}
-  const dir=new THREE.Vector3();camera.getWorldDirection(dir);
+  const dir=new THREE.Vector3(-Math.sin(yaw),TOPDOWN?0.12:0,-Math.cos(yaw)).normalize();
   const grp=new THREE.Group();
   const stick=new THREE.Mesh(new THREE.BoxGeometry(0.05,0.45,0.05),new THREE.MeshLambertMaterial({color:0x6a4a2a}));
   grp.add(stick);
@@ -1125,8 +1149,7 @@ function plantTorch(x,z){
 
 /* ---------- 양손 입력: 좌클릭=왼손 · 우클릭=오른손 ---------- */
 function punchHit(){
-  const f=new THREE.Vector3();camera.getWorldDirection(f);
-  const fl=Math.hypot(f.x,f.z)||1,nfx=f.x/fl,nfz=f.z/fl;
+  const nfx=-Math.sin(yaw),nfz=-Math.cos(yaw);
   let hit=false;
   for(const e of enemies){
     if(e.deadT!==undefined)continue;
@@ -1177,11 +1200,11 @@ function trySpecial(){
     if(player.arrows<3){addLog('화살이 3발 필요하다','#f88');return;}
     if(player.st<12){addLog('지쳐서 특수 공격을 쓸 수 없다','#fa0');return;}
     player.st-=12;player.arrows-=3;player.stDelay=0.8;spCd=5;
-    for(const off of [-0.07,0,0.07]){
-      camera.quaternion.setFromEuler(new THREE.Euler(pitch,yaw+off,0,'YXZ'));
-      fireArrow(0.85);
+    for(const off of [-0.12,0,0.12]){
+      if(TOPDOWN)fireArrow(0.85,yaw+off);
+      else{camera.quaternion.setFromEuler(new THREE.Euler(pitch,yaw+off,0,'YXZ'));fireArrow(0.85);}
     }
-    camera.quaternion.setFromEuler(new THREE.Euler(pitch,yaw,0,'YXZ'));
+    if(!TOPDOWN)camera.quaternion.setFromEuler(new THREE.Euler(pitch,yaw,0,'YXZ'));
     sfx('special');addLog('삼중 사격!','#aaddff');
     return;
   }
@@ -1200,9 +1223,8 @@ function updateSpecial(dt){
   spState.t+=dt;
   const w=curW();
   if(spState.kind==='spear'){
-    const f=new THREE.Vector3();camera.getWorldDirection(f);
-    const fl=Math.hypot(f.x,f.z)||1;
-    moveCircle(player,f.x/fl*13*dt,f.z/fl*13*dt,0.35);
+    const fwx=-Math.sin(yaw),fwz=-Math.cos(yaw);
+    moveCircle(player,fwx*13*dt,fwz*13*dt,0.35);
     for(const e of enemies){
       if(e.deadT!==undefined||spState.hitIds.has(e))continue;
       if(Math.hypot(e.x-player.x,e.z-player.z)<1.7+e.r){
@@ -1218,9 +1240,8 @@ function updateSpecial(dt){
     spState.idx++;
     const k=spState.kind;
     if(k==='dagger'){
-      const f=new THREE.Vector3();camera.getWorldDirection(f);
-      const fl=Math.hypot(f.x,f.z)||1;
-      moveCircle(player,f.x/fl*0.45,f.z/fl*0.45,0.35);
+      const fwx=-Math.sin(yaw),fwz=-Math.cos(yaw);
+      moveCircle(player,fwx*0.45,fwz*0.45,0.35);
       meleeHit(0.8);
     }else if(k==='sword')meleeHit(0.95);
     else if(k==='long'){
@@ -1231,9 +1252,12 @@ function updateSpecial(dt){
   }
   if(spState&&spState.t>=spState.dur)spState=null;
 }
-function fireArrow(power){
+function fireArrow(power,yawOver){
   const w=curW();
-  const dir=new THREE.Vector3();camera.getWorldDirection(dir);
+  const yo=(yawOver!=null)?yawOver:yaw;
+  const dir=TOPDOWN
+    ?new THREE.Vector3(-Math.sin(yo),-0.02,-Math.cos(yo)).normalize()
+    :(function(){const d=new THREE.Vector3();camera.getWorldDirection(d);return d;})();
   const sp=18+16*power;
   const m=new THREE.Mesh(new THREE.BoxGeometry(0.035,0.035,0.55),new THREE.MeshLambertMaterial({color:0xc8a060}));
   const px=player.x+dir.x*0.4,py=1.55+player.y+dir.y*0.4,pz=player.z+dir.z*0.4;
@@ -1303,9 +1327,9 @@ function applyPlayerDamage(amount,fromPos,opts){
   if(player.blocking&&w.kind!=='bow'&&player.guardBroken<=0){
     let facing=true;
     if(fromPos){
-      const f=new THREE.Vector3();camera.getWorldDirection(f);
+      const fx=-Math.sin(yaw),fz=-Math.cos(yaw);
       const dx=fromPos.x-player.x,dz=fromPos.z-player.z,d=Math.hypot(dx,dz)||1;
-      facing=(f.x*dx/d+f.z*dz/d)>0.2;
+      facing=(fx*dx/d+fz*dz/d)>0.2;
     }
     if(facing){
       if(opts.aoe){dmg*=0.55;player.st-=amount*0.6;}
@@ -1805,6 +1829,7 @@ function buildViewWeapon(){
   viewW.add(grp);
 }
 function updateViewWeapon(dt){
+  if(TOPDOWN){viewW.visible=false;return;}
   const w=curW();
   const isBow=w.kind==='bow';
   let px,py,pz,rx,ry,rz;
@@ -1861,6 +1886,7 @@ let viewTFlame=null,torchSub=null;
   viewT.visible=false;
 })();
 function updateViewTorch(dt){ // 왼손 전체 (주먹 또는 횃불)
+  if(TOPDOWN){viewT.visible=false;return;}
   viewT.visible=!!player&&curW().kind!=='bow'; // 활은 양손이라 왼손 숨김
   if(!viewT.visible)return;
   torchSub.visible=player.torchHeld;
@@ -1898,11 +1924,12 @@ function updatePlayer(dt){
   let spd=sprinting?6.4:4.1;
   if(player.blocking)spd*=0.55;
   if(bowSt.drawing)spd*=0.6;
+  let fwx=0,fwz=0; // 실제 이동 월드 방향
   if(movin){
     const l=Math.hypot(mx,mz);if(l>1){mx/=l;mz/=l;}
-    const s=Math.sin(yaw),c=Math.cos(yaw);
-    const wx=mx*c+mz*s,wz=-mx*s+mz*c;
-    moveCircle(player,wx*spd*dt,wz*spd*dt,0.35);
+    if(TOPDOWN){fwx=mx;fwz=mz;} // 조이스틱/WASD = 화면(월드) 방향 그대로
+    else{const s=Math.sin(yaw),c=Math.cos(yaw);fwx=mx*c+mz*s;fwz=-mx*s+mz*c;}
+    moveCircle(player,fwx*spd*dt,fwz*spd*dt,0.35);
     walkT+=dt*spd*1.6;
     stepAcc+=spd*dt;
     if(stepAcc>2.3){stepAcc=0;sfx('step');}
@@ -1941,21 +1968,50 @@ function updatePlayer(dt){
     if(lp>=0.4&&!leftAtk.hitDone){leftAtk.hitDone=true;punchHit();}
     if(lp>=1)leftAtk.active=false;
   }
-  // 모바일 회전 스틱
-  if(lookS.id!==null){
+  // 시점 / 자동 전투 (탑뷰) 또는 1인칭 회전
+  if(TOPDOWN){
+    // 시야 내 가장 가까운 적 자동 조준
+    let tgt=null,bd=1e9;
+    for(const e of enemies){
+      if(e.deadT!==undefined)continue;
+      const d=Math.hypot(e.x-player.x,e.z-player.z);
+      if(d<bd&&d<14&&los(player.x,player.z,e.x,e.z)){bd=d;tgt=e;}
+    }
+    autoTarget=tgt;
+    if(tgt&&(!movin||bd<5.5))yaw=Math.atan2(-(tgt.x-player.x),-(tgt.z-player.z)); // 적을 향해
+    else if(movin)yaw=Math.atan2(-fwx,-fwz);                                       // 이동 방향
+    // 자동 공격
+    if(tgt&&!player.blocking&&player.guardBroken<=0){
+      const w=curW(),wd=WKIND[w.kind];
+      if(w.kind==='bow'){
+        if(player.arrows>0&&player.st>=WKIND.bow.st&&!atk.active&&!leftAtk.active&&!spState){
+          if(!bowSt.drawing)startBowDraw(2);
+          else if(bowSt.t>=WKIND.bow.draw)releaseBow(2);
+        }
+      }else if(bd<=wd.range+tgt.r+0.1&&!atk.active&&!spState&&player.st>=wd.st){
+        tryAttack();
+      }
+    }else if(bowSt.drawing&&!tgt){releaseBow(2);} // 대상이 사라지면 발사
+  }else if(lookS.id!==null){
     yaw-=lookS.x*3.0*dt;
     pitch=clamp(pitch-lookS.y*2.2*dt,-1.45,1.45);
   }
   // 카메라
-  bobY=movin&&player.onGround?Math.abs(Math.sin(walkT))*0.045:lerp(bobY,0,dt*8);
   let sx=0,sy=0;
   if(shakeT>0){shakeT-=dt;const k=shakeT/0.3;sx=rand(-1,1)*shakeA*k;sy=rand(-1,1)*shakeA*k;}
-  camera.position.set(player.x+sx,1.62+player.y+bobY+sy,player.z);
-  camera.quaternion.setFromEuler(new THREE.Euler(pitch,yaw,0,'YXZ'));
-  // FOV
-  const dp=bowSt.drawing?clamp(bowSt.t/WKIND.bow.draw,0,1):0;
-  const tf=dp>0?75-13*dp:(sprinting?80:75);
-  if(Math.abs(camera.fov-tf)>0.1){camera.fov=lerp(camera.fov,tf,dt*8);camera.updateProjectionMatrix();}
+  if(TOPDOWN){
+    camera.position.set(player.x+sx,15,player.z+9+sy);
+    camera.up.set(0,1,0);
+    camera.lookAt(player.x,0.7,player.z);
+    updatePlayerModel(dt,movin,spd);
+  }else{
+    bobY=movin&&player.onGround?Math.abs(Math.sin(walkT))*0.045:lerp(bobY,0,dt*8);
+    camera.position.set(player.x+sx,1.62+player.y+bobY+sy,player.z);
+    camera.quaternion.setFromEuler(new THREE.Euler(pitch,yaw,0,'YXZ'));
+    const dp=bowSt.drawing?clamp(bowSt.t/WKIND.bow.draw,0,1):0;
+    const tf=dp>0?75-13*dp:(sprinting?80:75);
+    if(Math.abs(camera.fov-tf)>0.1){camera.fov=lerp(camera.fov,tf,dt*8);camera.updateProjectionMatrix();}
+  }
   // 떨어진 아이템 둥둥
   for(const g of grounds){
     g.t+=dt;
@@ -2318,8 +2374,9 @@ function startGame(){
   $('shop').style.display='none';$('inv').style.display='none';
   loadFloor(1);
   buildViewWeapon();
+  if(TOPDOWN)buildPlayerModel();
   state='play';
-  if(!IS_TOUCH)renderer.domElement.requestPointerLock();
+  if(!IS_TOUCH&&!TOPDOWN)renderer.domElement.requestPointerLock();
   else{
     try{
       const fs=document.documentElement.requestFullscreen&&document.documentElement.requestFullscreen();
@@ -2376,7 +2433,7 @@ document.addEventListener('keyup',e=>{
   if(e.code==='KeyX')player.blocking=false;
 });
 document.addEventListener('mousemove',e=>{
-  if(document.pointerLockElement!==renderer.domElement||state!=='play')return;
+  if(TOPDOWN||document.pointerLockElement!==renderer.domElement||state!=='play')return;
   yaw-=e.movementX*0.0022;
   pitch=clamp(pitch-e.movementY*0.0022,-1.45,1.45);
 });
@@ -2388,7 +2445,7 @@ document.addEventListener('mousedown',e=>{
 document.addEventListener('mouseup',e=>releaseBow(e.button));
 document.addEventListener('contextmenu',e=>e.preventDefault());
 renderer.domElement.addEventListener('click',()=>{
-  if(!IS_TOUCH&&state==='play'&&document.pointerLockElement!==renderer.domElement)
+  if(!IS_TOUCH&&!TOPDOWN&&state==='play'&&document.pointerLockElement!==renderer.domElement)
     renderer.domElement.requestPointerLock();
 });
 document.addEventListener('pointerlockchange',()=>{
@@ -2457,7 +2514,7 @@ if(IS_TOUCH){
         if(d>JR){dx*=JR/d;dy*=JR/d;}
         knob.style.transform='translate('+dx+'px,'+dy+'px)';
         joy.x=dx/JR;joy.z=dy/JR; // 위로 밀면 전진(-z)
-      }else if(t.identifier===look.id){
+      }else if(t.identifier===look.id&&!TOPDOWN){
         yaw-=(t.clientX-look.px)*0.005;
         pitch=clamp(pitch-(t.clientY-look.py)*0.005,-1.45,1.45);
         look.px=t.clientX;look.py=t.clientY;
@@ -2522,6 +2579,15 @@ if(IS_TOUCH){
   bindBtn('mbBag',()=>{toggleInv();});
   for(let i=0;i<3;i++)
     $('hs'+i).addEventListener('touchstart',e=>{e.preventDefault();e.stopPropagation();switchWeapon(i);},{passive:false});
+  // 탑뷰: 자동 공격이므로 회전 스틱·수동 공격 버튼 숨김
+  if(TOPDOWN)['lookBase','mbR','mbL'].forEach(id=>{const el=$(id);if(el)el.style.display='none';});
+}
+if(TOPDOWN){
+  const mc=$('menu')&&$('menu').querySelector('.controls');
+  if(mc)mc.innerHTML='📱 <b>왼쪽 아래 스틱</b>으로 이동 — 적을 향해 <b>자동 공격</b>한다.<br>'+
+    '<b>🛡 막기</b>(홀드) · <b>✋ 잡기</b> 상자·줍기·계단·상인 · <b>⚡ 특수</b> · <b>🔥 횃불</b> · <b>🧪 물약</b> · <b>🩹 붕대</b><br>'+
+    '<b>상단 슬롯</b>으로 무기 교체 · <b>🎒 가방</b><br><br>'+
+    '어둠 속에서 보물을 찾고, 수호자를 쓰러뜨리거나 룬 퍼즐을 풀어 더 깊이 내려가라. 죽음은 영원하다.';
 }
 
 /* ============================== 메인 루프 ============================== */
@@ -2561,10 +2627,11 @@ function animate(){
     // 시야 광원: 횃불을 들어야 밝다
     const held=player.torchHeld;
     playerLight.color.setHex(held?0xffa050:0x9aa6c0);
-    playerLight.distance=held?17:8;
+    playerLight.distance=held?(TOPDOWN?20:17):(TOPDOWN?11:8);
     playerLight.intensity=held
       ?1.7+Math.sin(performance.now()*0.011)*0.12+Math.sin(performance.now()*0.027)*0.07
       :0.5;
+    if(TOPDOWN)playerLight.position.set(player.x,3,player.z); // 빛을 플레이어 위로
   }
   renderer.render(scene,camera);
 }

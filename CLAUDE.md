@@ -46,6 +46,15 @@ Game balance and content live in plain object/array literals near the top — ed
 - `THEMES` / `FLOOR_NAMES` — per-floor visual theme and name.
 - Grid constants: `CELL`, `WALL_H`, `GW`, `GH`.
 
+## Camera modes
+
+The game has two camera/control modes selected by the `TOPDOWN` flag (defined near the THREE setup, default on; append `?fps` to the URL to disable):
+
+- **Top-down (default, mobile-first)**: angled follow camera, single joystick / WASD moves in world (screen) directions, and the player **auto-targets and auto-attacks** the nearest visible enemy (logic lives in `updatePlayer`). The player body is a `makeHumanoid` instance built by `buildPlayerModel()` (added to `scene`, not `worldG`, so it survives floor rebuilds) and posed by `updatePlayerModel()`. The first-person viewmodels (`viewW`, `viewT`) and the ceiling mesh are hidden.
+- **First-person (`?fps`)**: the original mouse/look-stick + click-to-attack scheme.
+
+Combat aim is derived from the player's `yaw` (forward `= (-sin yaw, -cos yaw)`), **not** from `camera.getWorldDirection`, so it works in both modes. Keep new aim/projectile code yaw-based. Humanoid models face `+z`; rotate with `rotation.y = atan2(forwardX, forwardZ)`.
+
 ## Conventions to follow
 
 - **Single-file discipline**: keep all game code inline in `index.html`. Do not introduce a bundler, npm dependencies, modules, or external CDN links — the design goal is a zero-dependency static file that deploys as-is.
